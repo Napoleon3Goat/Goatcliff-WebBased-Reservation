@@ -32,6 +32,7 @@ create table public.cancellations (
   refund_method        text check (refund_method in ('gcash', 'maya', 'cash', 'bank')),   -- how staff sent the refund
   refund_to_method     text check (refund_to_method in ('gcash', 'maya')),   -- where the guest wants the refund (online)
   refund_to_account    text check (refund_to_account ~ '^09[0-9]{9}$'),     -- their GCash / Maya number
+  refund_to_name       text check (char_length(refund_to_name) between 2 and 100),   -- name on that GCash / Maya account
 
   -- a reschedule needs a new date ...
   check (action <> 'reschedule' or new_visit_date is not null),
@@ -205,7 +206,7 @@ grant execute on function public.guest_reschedule(text, text, text, date) to ano
 -- If there's money to refund, they must say where to send it (GCash or Maya + number).
 -- ---------------------------------------------------------------------
 create function public.guest_cancel(p_reference text, p_email text, p_mobile text, p_reason text,
-                                    p_refund_method text, p_refund_account text)
+                                    p_refund_method text, p_refund_account text, p_refund_name text)
 returns numeric
 language plpgsql
 security definer
@@ -221,6 +222,7 @@ declare
   waiting        numeric(10,2);   -- what they sent that staff haven't checked yet
   reason         text;
   refund_number  text;            -- their GCash / Maya number, digits only
+  refund_name    text;            -- the name on that account (GCash / Maya shows part of it before sending)
   today          date := (now() at time zone 'Asia/Manila')::date;
 begin
   -- Step 1. Find the booking (reference + email + mobile) and lock it.
@@ -270,14 +272,20 @@ begin
       raise exception 'BAD_REFUND_ACCOUNT: enter your 11-digit GCash / Maya number (09...).';
     end if;
 
+    refund_name := regexp_replace(trim(coalesce(p_refund_name, '')), '\s+', ' ', 'g');   -- extra spaces out
+
+    if char_length(refund_name) < 2 or char_length(refund_name) > 100 then
+      raise exception 'NO_REFUND_NAME: enter the name on your GCash / Maya account.';
+    end if;
+
     update public.bookings set attendance_status = 'cancelled', payment_status = 'refunded' where id = this_booking;
 
     -- 4b. The refund waits in staff's "To do" until they send it
     insert into public.cancellations (booking_id, action, reason_category, reason_details,
                                       original_visit_date, refund_amount, refund_status, processed_by,
-                                      refund_to_method, refund_to_account)
+                                      refund_to_method, refund_to_account, refund_to_name)
     values (this_booking, 'refund', 'guest_request', reason, visit_day, paid, 'pending', null,
-            p_refund_method, refund_number);
+            p_refund_method, refund_number, refund_name);
   else
     update public.bookings set attendance_status = 'cancelled' where id = this_booking;
 
@@ -291,5 +299,5 @@ begin
 end;
 $$;
 
-revoke execute on function public.guest_cancel(text, text, text, text, text, text) from public;
-grant execute on function public.guest_cancel(text, text, text, text, text, text) to anon, authenticated;
+revoke execute on function public.guest_cancel(text, text, text, text, text, text, text) from public;
+grant execute on function public.guest_cancel(text, text, text, text, text, text, text) to anon, authenticated;
